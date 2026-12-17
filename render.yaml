@@ -1,0 +1,39 @@
+services:
+  # Backend API + Socket.IO
+  - type: web
+    name: habesha-tender-backend
+    runtime: node
+    rootDir: backend
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: habesha-tender-db
+          property: connectionString
+      - key: REDIS_URL
+        sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+
+  # Frontend (Static)
+  - type: web
+    name: habesha-tender-frontend
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm install && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_BACKEND_URL
+        fromService:
+          name: habesha-tender-backend
+          type: web
+          property: host
+
+databases:
+  - name: habesha-tender-db
+    plan: free
