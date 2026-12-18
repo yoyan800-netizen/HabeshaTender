@@ -1,23 +1,67 @@
 import { Server, Socket } from "socket.io";
+import { joinQueue, leaveQueue, setIO } from "../services/matchmaking";
 
 export function setupSocket(io: Server) {
+  setIO(io);
+
   io.on("connection", (socket: Socket) => {
     console.log(`User connected: ${socket.id}`);
 
-    // Join a match room
+    // Join matchmaking queue
+    socket.on(
+      "queue:join",
+      async (data: {
+        room: string;
+        userId: string;
+        telegramId?: number;
+        firstName?: string;
+      }) => {
+        const { room, userId, telegramId, firstName } = data;
+
+        if (!room || !userId) {
+          socket.emit("error", { code: "INVALID_DATA", message: "room and userId required" });
+          return;
+        }
+
+        socket.data.userId = userId;
+        socket.data.room = room;
+
+        const result = await joinQueue(room, {
+          userId,
+          socketId: socket.id,
+          telegramId,
+          firstName,
+          joinedAt: Date.now(),
+        });
+
+        if (result.matched) {
+          // Already emitted match:found inside joinQueue
+          console.log(`Matched immediately: ${result.matchId}`);
+        } else {
+          socket.emit("queue:waiting", {
+            room,
+            message: "Waiting for opponent...",
+          });
+        }
+      }
+    );
+
+    // Leave queue (cancel)
+    socket.on("queue:leave", async () => {
+      const userId = socket.data.userId;
+      if (userId) {
+        await leaveQueue(userId);
+        socket.emit("queue:left", { message: "Left queue" });
+      }
+    });
+
+    // Join an existing match room (after match found)
     socket.on("match:join", (data: { matchId: string; userId: string }) => {
       const { matchId, userId } = data;
       socket.join(`match:${matchId}`);
       socket.data.userId = userId;
       socket.data.matchId = matchId;
-
-      console.log(`User ${userId} joined match ${matchId}`);
-
-      // Notify others
-      socket.to(`match:${matchId}`).emit("match:joined", {
-        userId,
-        matchId,
-      });
+      console.log(`User ${userId} joined match room ${matchId}`);
     });
 
     // Place a bid
@@ -30,10 +74,7 @@ export function setupSocket(io: Server) {
         return;
       }
 
-      // TODO: Call Lua script / Redis atomic bid logic here
-      console.log(`Bid from ${userId}: ${data.amount}`);
-
-      // Broadcast to room
+      // TODO: full bid validation + Redis state
       io.to(`match:${matchId}`).emit("bid:updated", {
         amount: data.amount,
         bidderId: userId,
@@ -44,19 +85,19 @@ export function setupSocket(io: Server) {
     // Agree to current bid
     socket.on("bid:agree", () => {
       const matchId = socket.data.matchId;
-      const userId = socket.data.userId;
+      if (!matchId) return;
 
-      if (!matchId || !userId) return;
-
-      // TODO: Implement sellPlayer logic
       io.to(`match:${matchId}`).emit("player:sold", {
-        message: "Player sold (implement logic)",
+        message: "Player sold (logic pending)",
       });
     });
 
-    socket.on("disconnect", () => {
+    socket.on("disconnect", async () => {
       console.log(`User disconnected: ${socket.id}`);
-      // TODO: Handle disconnect grace period
+      const userId = socket.data.userId;
+      if (userId) {
+        await leaveQueue(userId);
+      }
     });
   });
 }
